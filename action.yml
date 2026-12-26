@@ -11,7 +11,19 @@ inputs:
     required: false
     default: '*-*'
 
+  release-pattern:
+    description: Full tag selector (defaults to prefix followed by *)
+    required: false
+  release-pattern-type:
+    description: glob or regex (Bash ERE)
+    default: glob
 outputs:
+  arch_version:
+    description: Arch pkgver for stable and development builds
+    value: ${{ steps.version.outputs.arch_version }}
+  matched_tag:
+    description: Whether the event selects a recognised version tag
+    value: ${{ steps.version.outputs.matched_tag }}
   # Core version components
   major:
     description: 'Major version number'
@@ -59,7 +71,7 @@ outputs:
     description: 'True if current commit has a version tag'
     value: ${{ steps.version.outputs.is_tagged }}
   is_release:
-    description: 'True if building from a version tag ref'
+    description: 'True if building from a stable version tag ref'
     value: ${{ steps.version.outputs.is_release }}
   is_prerelease:
     description: 'True if version contains prerelease identifier'
@@ -79,202 +91,9 @@ runs:
     - name: Extract version info
       id: version
       shell: bash
-      run: |
-        PREFIX="${{ inputs.prefix }}"
-        EXCLUDE="${{ inputs.exclude }}"
-
-        # Build git describe flags
-        DESCRIBE_FLAGS=(--tags --always --long --match "${PREFIX}[0-9]*.[0-9]*.[0-9]*")
-        if [[ -n "$EXCLUDE" ]]; then
-          DESCRIBE_FLAGS+=(--exclude "$EXCLUDE")
-        fi
-
-        # Build metadata
-        SHA_FULL=$(git rev-parse HEAD)
-        SHA=$(git rev-parse --short=7 HEAD)
-        DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-        # Check for uncommitted changes
-        if git diff --quiet && git diff --cached --quiet; then
-          DIRTY="false"
-        else
-          DIRTY="true"
-        fi
-
-        # Check if current commit has a version tag.
-        # When multiple release tags point at HEAD, use the lowest semver
-        # to prevent stray high-version tags from hijacking the version.
-        CURRENT_TAG=$(git tag --points-at HEAD | grep -E "^${PREFIX}[0-9]+\.[0-9]+\.[0-9]+$" | sort -V | head -1 || true)
-        if [[ -n "$CURRENT_TAG" ]]; then
-          IS_TAGGED="true"
-        else
-          IS_TAGGED="false"
-        fi
-
-        # Check if this is a release (building from a tag ref)
-        if [[ "${{ github.ref }}" == refs/tags/${PREFIX}* ]]; then
-          IS_RELEASE="true"
-          TAG_VERSION="${GITHUB_REF_NAME#${PREFIX}}"
-        else
-          IS_RELEASE="false"
-          TAG_VERSION=""
-        fi
-
-        # Determine version based on context
-        if [[ "$IS_RELEASE" == "true" ]]; then
-          # Release build: triggered by tag push, use tag version directly
-          if [[ $TAG_VERSION =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            MAJOR=${BASH_REMATCH[1]}
-            MINOR=${BASH_REMATCH[2]}
-            PATCH=${BASH_REMATCH[3]}
-          else
-            MAJOR=0; MINOR=0; PATCH=0
-          fi
-          COMMITS=0
-          VERSION="${TAG_VERSION}"
-          VERSION_TAG="${PREFIX}${TAG_VERSION}"
-          VERSION_CORE="${TAG_VERSION}"
-          LAST_VERSION="${TAG_VERSION}"
-          LAST_TAG="${PREFIX}${TAG_VERSION}"
-          NEXT_PATCH=$((PATCH + 1))
-          NEXT_VERSION="${MAJOR}.${MINOR}.${NEXT_PATCH}"
-          IS_PRERELEASE="false"
-
-        elif [[ "$IS_TAGGED" == "true" && -n "$CURRENT_TAG" ]]; then
-          # Current commit has a version tag pointing at it
-          TAGGED_VERSION="${CURRENT_TAG#${PREFIX}}"
-          if [[ $TAGGED_VERSION =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            MAJOR=${BASH_REMATCH[1]}
-            MINOR=${BASH_REMATCH[2]}
-            PATCH=${BASH_REMATCH[3]}
-          else
-            MAJOR=0; MINOR=0; PATCH=0
-          fi
-          COMMITS=0
-          VERSION="${TAGGED_VERSION}"
-          VERSION_TAG="${CURRENT_TAG}"
-          VERSION_CORE="${TAGGED_VERSION}"
-          LAST_VERSION="${TAGGED_VERSION}"
-          LAST_TAG="${CURRENT_TAG}"
-          NEXT_PATCH=$((PATCH + 1))
-          NEXT_VERSION="${MAJOR}.${MINOR}.${NEXT_PATCH}"
-          IS_PRERELEASE="false"
-
-        elif git describe "${DESCRIBE_FLAGS[@]}" 2>/dev/null | grep -q "^${PREFIX}"; then
-          # Use git describe to find version from ancestor tags
-          DESCRIBE=$(git describe "${DESCRIBE_FLAGS[@]}" 2>/dev/null)
-
-          # Parse: vMAJOR.MINOR.PATCH-COMMITS-gHASH
-          if [[ $DESCRIBE =~ ^${PREFIX}([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)-g([a-f0-9]+)$ ]]; then
-            DESCRIBE_TAG="${PREFIX}${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
-            COMMITS=${BASH_REMATCH[4]}
-            HASH=${BASH_REMATCH[5]}
-
-            # Resolve ambiguity: when multiple non-prerelease tags point to
-            # the same ancestor commit, git describe's choice depends on git
-            # version and pack ordering. Always prefer the lowest semver to
-            # prevent stray tags from hijacking the version calculation.
-            ANCESTOR_COMMIT=$(git rev-list -n 1 "$DESCRIBE_TAG" 2>/dev/null)
-            if [[ -n "$ANCESTOR_COMMIT" ]]; then
-              BEST_TAG=$(git tag --points-at "$ANCESTOR_COMMIT" \
-                | grep -E "^${PREFIX}[0-9]+\.[0-9]+\.[0-9]+$" \
-                | sort -V | head -1)
-              if [[ -n "$BEST_TAG" && "$BEST_TAG" != "$DESCRIBE_TAG" ]]; then
-                echo "::warning::git describe selected ${DESCRIBE_TAG} but ${BEST_TAG} is the lowest semver on that commit — using ${BEST_TAG}"
-                DESCRIBE_TAG="$BEST_TAG"
-              fi
-            fi
-
-            # Parse the (possibly corrected) base tag
-            BASE_VERSION="${DESCRIBE_TAG#${PREFIX}}"
-            if [[ $BASE_VERSION =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              MAJOR=${BASH_REMATCH[1]}
-              MINOR=${BASH_REMATCH[2]}
-              PATCH=${BASH_REMATCH[3]}
-            fi
-
-            LAST_VERSION="${MAJOR}.${MINOR}.${PATCH}"
-            LAST_TAG="${PREFIX}${LAST_VERSION}"
-            NEXT_PATCH=$((PATCH + 1))
-            NEXT_VERSION="${MAJOR}.${MINOR}.${NEXT_PATCH}"
-
-            if [[ "$COMMITS" == "0" ]]; then
-              # Exactly on a tag (via git describe)
-              VERSION="${MAJOR}.${MINOR}.${PATCH}"
-              VERSION_TAG="${PREFIX}${VERSION}"
-              VERSION_CORE="${VERSION}"
-              IS_PRERELEASE="false"
-            else
-              # Dev build: increment patch, add prerelease
-              VERSION="${NEXT_VERSION}-dev.${COMMITS}+${HASH}"
-              VERSION_TAG="${PREFIX}${NEXT_VERSION}-dev.${COMMITS}"
-              VERSION_CORE="${NEXT_VERSION}"
-              IS_PRERELEASE="true"
-            fi
-          else
-            # Tag exists but doesn't match semver pattern
-            MAJOR=0
-            MINOR=0
-            PATCH=1
-            COMMITS=0
-            LAST_VERSION=""
-            LAST_TAG=""
-            NEXT_VERSION="0.0.1"
-            VERSION="0.0.1-dev.0+${SHA}"
-            VERSION_TAG="${PREFIX}0.0.1-dev.0"
-            VERSION_CORE="0.0.1"
-            IS_PRERELEASE="true"
-          fi
-        else
-          # No tags: initial version based on commit count
-          MAJOR=0
-          MINOR=0
-          PATCH=1
-          COMMITS=$(git rev-list --count HEAD)
-          LAST_VERSION=""
-          LAST_TAG=""
-          NEXT_VERSION="0.0.1"
-          VERSION="0.0.1-dev.${COMMITS}+${SHA}"
-          VERSION_TAG="${PREFIX}0.0.1-dev.${COMMITS}"
-          VERSION_CORE="0.0.1"
-          IS_PRERELEASE="true"
-        fi
-
-        # Output all values
-        echo "major=${MAJOR}" >> $GITHUB_OUTPUT
-        echo "minor=${MINOR}" >> $GITHUB_OUTPUT
-        echo "patch=${PATCH}" >> $GITHUB_OUTPUT
-        echo "commits=${COMMITS}" >> $GITHUB_OUTPUT
-        echo "sha=${SHA}" >> $GITHUB_OUTPUT
-        echo "sha_full=${SHA_FULL}" >> $GITHUB_OUTPUT
-
-        echo "version=${VERSION}" >> $GITHUB_OUTPUT
-        echo "version_tag=${VERSION_TAG}" >> $GITHUB_OUTPUT
-        echo "version_core=${VERSION_CORE}" >> $GITHUB_OUTPUT
-
-        echo "last_version=${LAST_VERSION}" >> $GITHUB_OUTPUT
-        echo "last_tag=${LAST_TAG}" >> $GITHUB_OUTPUT
-        echo "next_version=${NEXT_VERSION}" >> $GITHUB_OUTPUT
-
-        echo "is_tagged=${IS_TAGGED}" >> $GITHUB_OUTPUT
-        echo "is_release=${IS_RELEASE}" >> $GITHUB_OUTPUT
-        echo "is_prerelease=${IS_PRERELEASE}" >> $GITHUB_OUTPUT
-
-        echo "date=${DATE}" >> $GITHUB_OUTPUT
-        echo "dirty=${DIRTY}" >> $GITHUB_OUTPUT
-
-        # Summary
-        echo "::group::Version Info"
-        echo "Version: ${VERSION}"
-        echo "Version Tag: ${VERSION_TAG}"
-        echo "Version Core: ${VERSION_CORE}"
-        echo "Last Tag: ${LAST_TAG:-none}"
-        echo "Next Version: ${NEXT_VERSION}"
-        echo "Is Release: ${IS_RELEASE}"
-        echo "Is Tagged: ${IS_TAGGED}"
-        echo "Is Prerelease: ${IS_PRERELEASE}"
-        echo "Commits Since Tag: ${COMMITS}"
-        echo "SHA: ${SHA}"
-        echo "Date: ${DATE}"
-        echo "Dirty: ${DIRTY}"
-        echo "::endgroup::"
+      env:
+        PREFIX: ${{ inputs.prefix }}
+        EXCLUDE: ${{ inputs.exclude }}
+        RELEASE_PATTERN: ${{ inputs.release-pattern }}
+        PATTERN_TYPE: ${{ inputs.release-pattern-type }}
+      run: bash "$GITHUB_ACTION_PATH/version.sh"

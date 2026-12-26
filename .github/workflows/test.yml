@@ -73,12 +73,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      - run: bash test.sh
       - name: Create test tag
         run: |
           git config user.name "Test"
           git config user.email "test@test.com"
           git tag v99.99.99
 
+      - run: bash test.sh
       - name: Run action on tagged commit
         id: version
         uses: ./

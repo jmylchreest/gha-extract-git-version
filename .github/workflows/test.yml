@@ -73,6 +73,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check standalone helper parity
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/jmylchreest/gha/02e753e54d6c8b2fce4905083af46950d1a94aaf/git-version.sh | cmp - git-version.sh
       - run: bash test.sh
       - name: Create test tag
         run: |

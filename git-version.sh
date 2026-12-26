@@ -1,4 +1,5 @@
-# Shared with the generated Arch pkgver function. Only stable ancestors count.
+#!/usr/bin/env bash
+# Source this file or execute it directly. Loading it never changes shell options.
 resolve_version() {
   local selector=$1 kind=$2 exclude=$3 ref=$4 prefix=$5
   local tag core suffix named desc base commit hash
@@ -7,7 +8,7 @@ resolve_version() {
   local meta='[0-9A-Za-z-]+'
   local semver="^(${number}\\.${number}\\.${number})(-${ident}(\\.${ident})*)?(\\+${meta}(\\.${meta})*)?$"
   local -a stable=()
-  local -A versions=()
+  local entry
   [[ $(git rev-parse --is-shallow-repository) == false ]] || { echo "Fetch full history and tags" >&2; return 1; }
   case "$kind" in
     glob) ;;
@@ -37,17 +38,21 @@ resolve_version() {
     [[ $named == "$core" ]] || continue
     [[ -z $exclude || ${named} != $exclude ]] || continue
     stable+=("--match=$tag")
-    versions[$tag]=$core
   done < <(git tag --list)
-  if (( ${#stable[@]} )); then
+  if [[ -n ${stable[0]-} ]]; then
     desc=$(git describe --tags --long "${stable[@]}" HEAD 2>/dev/null || :)
     if [[ $desc =~ ^(.+)-([0-9]+)-g[0-9a-f]+$ ]]; then
       base=${BASH_REMATCH[1]} commits=${BASH_REMATCH[2]}
       commit=$(git rev-parse "refs/tags/$base^{commit}") || return 1
       while IFS= read -r tag; do
-        [[ -n ${versions[$tag]:-} ]] || continue
-        last_tag=$tag last_version=${versions[$tag]}
-        break
+        # Avoid associative arrays so the helper also runs on macOS Bash 3.2.
+        for entry in "${stable[@]}"; do
+          [[ $entry == "--match=$tag" ]] || continue
+          last_tag=$tag
+          last_version=${tag#"$prefix"}
+          if [[ $last_version == "$tag" && $tag =~ ^[^0-9]*(.*)$ ]]; then last_version=${BASH_REMATCH[1]}; fi
+          break 2
+        done
       done < <(git tag --points-at "$commit" --sort=version:refname)
     fi
   fi
@@ -81,3 +86,47 @@ resolve_version() {
     arch_version="${version_core}${suffix//[.-]/}"
   fi
 }
+
+# Keep resolver outputs and directory changes private to each invocation.
+git_version() (
+  local format=semver prefix=v repo=. pattern='' kind=glob exclude='*-*' ref=''
+  while (( $# )); do
+    case $1 in
+      --help|-h)
+        echo 'git-version.sh [--format semver|tag|core|arch] [--prefix PREFIX] [--glob GLOB|--regex ERE] [--exclude GLOB] [--ref TAG] [DIR]'
+        return 0 ;;
+      --format|--prefix|--glob|--regex|--exclude|--ref)
+        (( $# >= 2 )) || { echo "Missing value for $1" >&2; return 2; }
+        case $1 in
+          --format) format=$2 ;;
+          --prefix) prefix=$2 ;;
+          --glob) pattern=$2 kind=glob ;;
+          --regex) pattern=$2 kind=regex ;;
+          --exclude) exclude=$2 ;;
+          --ref) ref="refs/tags/$2" ;;
+        esac
+        shift 2 ;;
+      -*) echo "Unknown option: $1" >&2; return 2 ;;
+      *) repo=$1; shift; (( $# == 0 )) || { echo 'Specify the directory last' >&2; return 2; } ;;
+    esac
+  done
+  CDPATH='' cd -- "$repo" || return 1
+  resolve_version "${pattern:-$prefix*}" "$kind" "$exclude" "$ref" "$prefix" || return 1
+  if [[ -n $ref && $matched_tag != true ]]; then
+    echo "No matching release tag at HEAD: $ref" >&2
+    return 1
+  fi
+  case $format in
+    semver) printf '%s\n' "$version" ;;
+    tag) printf '%s\n' "$version_tag" ;;
+    core) printf '%s\n' "$version_core" ;;
+    arch) printf '%s\n' "$arch_version" ;;
+    *) echo "Unknown version format: $format" >&2; return 2 ;;
+  esac
+)
+
+arch_pkgver() { git_version --format arch "$@"; }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  git_version "$@"
+fi

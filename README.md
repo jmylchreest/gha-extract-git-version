@@ -114,3 +114,18 @@ publication. Otherwise the nearest stable tag supplies the next patch and
 distance. Before the first release use 0.0.1 and the full commit count.
 The lowest stable version wins ties on a commit. Development GitHub tags
 omit the SHA. The version output retains it as build metadata.
+
+## Local builds
+
+The action ships the same [standalone helper](https://github.com/jmylchreest/gha/blob/02e753e54d6c8b2fce4905083af46950d1a94aaf/git-version.sh)
+that PKGBUILDs and Justfiles can pin directly. CI checks that the local
+copy matches that revision. The action needs no network access to load it.
+
+```bash
+bash git-version.sh --format semver
+bash git-version.sh --format tag
+source ./git-version.sh
+arch_pkgver ./checkout
+```
+
+Update git-version.sh and the workflow pin together when adopting a new helper.

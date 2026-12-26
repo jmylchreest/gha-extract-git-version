@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/resolve.sh"
+source "$(dirname "$0")/git-version.sh"
 prefix=${PREFIX-v}
 resolve_version "${RELEASE_PATTERN:-$prefix*}" "${PATTERN_TYPE:-glob}" "${EXCLUDE-*-*}" "${GITHUB_REF:-}" "$prefix"
 IFS=. read -r major minor patch <<< "$version_core"

@@ -16,7 +16,7 @@ A GitHub composite action for extracting semantic version information from git t
   with:
     fetch-depth: 0  # Required for version detection
 
-- uses: jmylchreest/gha-extract-git-version@v1
+- uses: jmylchreest/gha-extract-git-version@v2
   id: version
 
 - run: echo "Version: ${{ steps.version.outputs.version }}"
@@ -27,6 +27,9 @@ A GitHub composite action for extracting semantic version information from git t
 | Input | Description | Default |
 |-------|-------------|---------|
 | `prefix` | Tag prefix | `v` |
+| `release-pattern` | Full tag name selector | prefix followed by `*` |
+| `release-pattern-type` | Bash `glob` or extended `regex` | `glob` |
+| `exclude` | Skip matching ancestor versions | `*-*` |
 
 ## Outputs
 
@@ -35,7 +38,8 @@ A GitHub composite action for extracting semantic version information from git t
 | Output | Description | Example |
 |--------|-------------|---------|
 | `version` | Semver-compliant version (uses `+` for build metadata) | `1.2.3-dev.5+abc1234` |
-| `version_tag` | Tag-compatible version (uses `-` instead of `+`) | `v1.2.3-dev.5-abc1234` |
+| `version_tag` | Tag-compatible version (uses `-` instead of `+`) | `v1.2.3-dev.5` |
+| `arch_version` | Arch pkgver | `1.2.3dev5` |
 | `version_core` | Core version without prerelease/build metadata | `1.2.3` |
 
 ### Version Components
@@ -60,7 +64,7 @@ A GitHub composite action for extracting semantic version information from git t
 | Output | Description | Values |
 |--------|-------------|--------|
 | `is_tagged` | Current commit has a version tag | `true`/`false` |
-| `is_release` | Building from a version tag ref | `true`/`false` |
+| `is_release` | Stable tag ref at HEAD | `true`/`false` |
 | `is_prerelease` | Version contains prerelease identifier | `true`/`false` |
 
 ### Build Metadata
@@ -72,68 +76,56 @@ A GitHub composite action for extracting semantic version information from git t
 | `date` | Build timestamp (ISO 8601 UTC) | `2024-01-15T10:30:00Z` |
 | `dirty` | Working tree has uncommitted changes | `true`/`false` |
 
-## Version Calculation Logic
+## Selecting releases in v2
 
-1. **Release build** (triggered by tag push `refs/tags/v*`):
-   - Uses the tag version directly
-   - `is_release=true`, `is_prerelease=false`
-
-2. **On a tagged commit** (commits=0):
-   - Uses the tag version
-   - `is_tagged=true`, `is_prerelease=false`
-
-3. **After a tag** (commits > 0):
-   - Increments patch, adds prerelease suffix
-   - Example: Tag `v1.2.3` + 5 commits = `1.2.4-dev.5+abc1234`
-   - `is_prerelease=true`
-
-4. **No tags exist**:
-   - Uses `0.0.1-dev.{commit_count}+{sha}`
-   - `is_prerelease=true`
-
-## Examples
-
-### Inject Version via ldflags (Go)
+GitHub evaluates workflow trigger globs before this action runs. It cannot
+evaluate the action's regex. Use a sufficiently broad trigger and filter the
+short tag name in the action. Both modes match the whole string.
 
 ```yaml
-- uses: jmylchreest/gha-extract-git-version@v1
-  id: version
-
-- name: Build
-  run: |
-    go build -ldflags "-X main.version=${{ steps.version.outputs.version }}" -o app
+on:
+  push:
+    tags: ['**']
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: jmylchreest/gha-extract-git-version@v2
+        id: version
+        with:
+          prefix: 'release/'
+          release-pattern: 'release/[0-9]+[.][0-9]+[.][0-9]+(-.*)?'
+          release-pattern-type: regex
 ```
 
-### Conditional Release vs Prerelease
+A matching tag must carry a SemVer after the prefix. Set prefix explicitly
+when it contains digits. Invalid selected versions fail the action.
+`matched_tag` includes explicit prereleases. In v2 only a stable tag ref at
+HEAD sets `is_release=true`. A tag like v1.2.3-rc.1 sets is_prerelease
+and produces 1.2.3rc1. Only publish stable Arch packages from stable tags.
+The compact Arch suffix is designed for dev.N and rc.N. Arbitrary SemVer
+suffixes can collide or sort differently in pacman.
 
-```yaml
-- uses: jmylchreest/gha-extract-git-version@v1
-  id: version
+Branch builds at an exact stable tag reuse its version without authorising
+publication. Otherwise the nearest stable tag supplies the next patch and
+distance. Before the first release use 0.0.1 and the full commit count.
+The lowest stable version wins ties on a commit. Development GitHub tags
+omit the SHA. The version output retains it as build metadata.
 
-- name: Create Release
-  run: |
-    if [[ "${{ steps.version.outputs.is_release }}" == "true" ]]; then
-      gh release create "${{ steps.version.outputs.version_tag }}" --title "${{ steps.version.outputs.version }}"
-    else
-      gh release create "${{ steps.version.outputs.version_tag }}" --prerelease --title "Snapshot ${{ steps.version.outputs.version }}"
-    fi
+## Local builds
+
+The action ships the same [standalone helper](https://github.com/jmylchreest/gha/blob/02e753e54d6c8b2fce4905083af46950d1a94aaf/git-version.sh)
+that PKGBUILDs and Justfiles can pin directly. CI checks that the local
+copy matches that revision. The action needs no network access to load it.
+
+```bash
+bash git-version.sh --format semver
+bash git-version.sh --format tag
+source ./git-version.sh
+arch_pkgver ./checkout
 ```
 
-### Docker Build Args
-
-```yaml
-- uses: jmylchreest/gha-extract-git-version@v1
-  id: version
-
-- name: Build Docker Image
-  run: |
-    docker build \
-      --build-arg VERSION=${{ steps.version.outputs.version }} \
-      --build-arg COMMIT=${{ steps.version.outputs.sha }} \
-      --build-arg DATE=${{ steps.version.outputs.date }} \
-      -t myapp:${{ steps.version.outputs.version_core }} .
-```
-
-## License
-
-MIT License
+Update git-version.sh and the workflow pin together when adopting a new helper.

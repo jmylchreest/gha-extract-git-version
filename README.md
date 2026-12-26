@@ -27,7 +27,6 @@ A GitHub composite action for extracting semantic version information from git t
 | Input | Description | Default |
 |-------|-------------|---------|
 | `prefix` | Tag prefix | `v` |
-
 | `release-pattern` | Full tag name selector | prefix followed by `*` |
 | `release-pattern-type` | Bash `glob` or extended `regex` | `glob` |
 | `exclude` | Skip matching ancestor versions | `*-*` |
